@@ -41,7 +41,9 @@ impl OrderBook {
 
     /// Returns ask - bid, or None if either side is empty
     pub fn spread(&self) -> Option<Price> {
-        self.best_ask().zip(self.best_bid()).map(|(ask, bid)| ask - bid)
+        self.best_ask()
+            .zip(self.best_bid())
+            .map(|(ask, bid)| ask - bid)
     }
 
     fn is_crossable(&self, side: Side, order_price: Price) -> bool {
@@ -131,11 +133,13 @@ impl OrderBook {
             order.remaining = leaves_qty;
             self.index.insert(order.id, (order.side, order_price));
             match order.side {
-                Side::Ask => self.asks
+                Side::Ask => self
+                    .asks
                     .entry(order_price)
                     .or_insert_with(VecDeque::new)
                     .push_back(order.clone()),
-                Side::Bid => self.bids
+                Side::Bid => self
+                    .bids
                     .entry(Reverse(order_price))
                     .or_insert_with(VecDeque::new)
                     .push_back(order.clone()),
@@ -228,8 +232,12 @@ impl OrderBook {
 
         if empty {
             match side {
-                Side::Ask => { self.asks.remove(&price); }
-                Side::Bid => { self.bids.remove(&Reverse(price)); }
+                Side::Ask => {
+                    self.asks.remove(&price);
+                }
+                Side::Bid => {
+                    self.bids.remove(&Reverse(price));
+                }
             }
         }
         self.index.remove(&id);

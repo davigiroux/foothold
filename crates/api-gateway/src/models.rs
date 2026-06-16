@@ -19,3 +19,10 @@ pub struct PlaceOrderRequest {
 pub struct PlaceOrderResponse {
     pub order_id: Uuid,
 }
+
+#[derive(Debug, Serialize)]
+pub struct MarketDataSnapshot {
+    pub symbol: String,
+    pub bids: Vec<(Decimal, Decimal)>,
+    pub asks: Vec<(Decimal, Decimal)>,
+}

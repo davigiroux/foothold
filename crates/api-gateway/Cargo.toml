@@ -1,5 +1,5 @@
 [package]
-name    = "api-gateway"
+name = "api-gateway"
 version = "0.1.0"
 edition = "2021"
 
@@ -9,16 +9,16 @@ path = "src/main.rs"
 
 [dependencies]
 matching-engine = { path = "../matching-engine" }
-risk-engine     = { path = "../risk-engine" }
-sequencer       = { path = "../sequencer" }
+risk-engine = { path = "../risk-engine" }
+sequencer = { path = "../sequencer" }
 
-tokio        = { workspace = true }
-axum         = { workspace = true }
+tokio = { workspace = true }
+axum = { workspace = true, features = ["ws"] }
 rust_decimal = { workspace = true }
-serde        = { workspace = true }
-serde_json   = { workspace = true }
-tracing      = { workspace = true }
-uuid         = { workspace = true, features = ["serde"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+uuid = { workspace = true, features = ["serde"] }
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

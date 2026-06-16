@@ -1,14 +1,17 @@
 use axum::{
-    extract::{Path, State},
+    extract::{
+        ws::{Message, WebSocket},
+        Path, State, WebSocketUpgrade,
+    },
     http::StatusCode,
-    response::IntoResponse,
+    response::{IntoResponse, Response},
     Json,
 };
 use matching_engine::{Order, OrderBook};
 use risk_engine::RiskError;
 use uuid::Uuid;
 
-use crate::state::AppState;
+use crate::{models::MarketDataSnapshot, state::AppState};
 use crate::{
     models::{PlaceOrderRequest, PlaceOrderResponse},
     state::OpenOrder,
@@ -104,6 +107,9 @@ pub async fn place_order(
             matching_engine::OrderType::Market => book.add_market_order(sequenced.order),
         };
 
+        // TODO(settlement): result.trades holds the fills. On a crossing/partial fill the
+        // locked funds are neither released nor settled here - that is cold-path
+        // (DB-worker) work in a later rung. Today only the resting remainder is tracked.
         result.remaining.is_some()
     };
 
@@ -157,4 +163,38 @@ pub async fn cancel_order(
     }
 
     Ok(StatusCode::OK)
+}
+
+pub async fn market_ws(
+    ws: WebSocketUpgrade,
+    State(state): State<AppState>,
+    Path(symbol): Path<String>,
+) -> Response {
+    ws.on_upgrade(move |socket| handle_market_socket(socket, state, symbol))
+}
+
+async fn handle_market_socket(mut socket: WebSocket, state: AppState, symbol: String) {
+    let depth = {
+        let books = state.books.lock().unwrap();
+        books.get(&symbol).map(|book| book.depth(10))
+    };
+
+    let snapshot = match depth {
+        Some(d) => MarketDataSnapshot {
+            symbol,
+            bids: d.bids,
+            asks: d.asks,
+        },
+        None => MarketDataSnapshot {
+            symbol,
+            bids: vec![],
+            asks: vec![],
+        },
+    };
+
+    let _ = socket
+        .send(Message::Text(
+            serde_json::to_string(&snapshot).unwrap().into(),
+        ))
+        .await;
 }

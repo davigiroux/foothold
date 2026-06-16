@@ -11,7 +11,7 @@ mod state;
 mod tests;
 
 use axum::{
-    routing::{delete, post},
+    routing::{delete, get, post},
     Router,
 };
 use state::AppState;
@@ -23,7 +23,7 @@ async fn main() {
     // 3. bind a TcpListener and serve
     let state = AppState::new();
     let listener = tokio::net::TcpListener::bind("0.0.0.0:3000").await.unwrap();
-    let _ = axum::serve(listener, app(state));
+    axum::serve(listener, app(state)).await.unwrap();
 }
 
 /// Assembles the route table. Split out from main so it can be reused in tests.
@@ -31,5 +31,6 @@ fn app(state: AppState) -> Router {
     Router::new()
         .route("/orders", post(handlers::place_order))
         .route("/orders/:id", delete(handlers::cancel_order))
+        .route("/ws/market/:symbol", get(handlers::market_ws))
         .with_state(state)
 }
