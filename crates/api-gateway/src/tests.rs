@@ -19,6 +19,9 @@ use uuid::Uuid;
 use crate::app;
 use crate::state::AppState;
 
+use futures_util::StreamExt; // brings `.next()` onto the ws stream
+use matching_engine::{Order, OrderBook, OrderType, Side};
+
 // --- helpers ---
 
 fn seed_wallet(state: &AppState, user_id: Uuid, cash: Decimal) {
@@ -220,4 +223,81 @@ async fn cancel_removes_order_from_book() {
 
     let books = state.books.lock().unwrap();
     assert_eq!(books.get("AAPL").unwrap().best_bid(), None);
+}
+
+// --- market data WebSocket ---
+
+/// Insert a resting limit order straight into the symbol's book (no risk/seq).
+/// Lets a market-data test exercise depth without the order pipeline.
+fn seed_resting_order(state: &AppState, symbol: &str, side: Side, price: Decimal, qty: Decimal) {
+    let order = Order {
+        id: Uuid::new_v4(),
+        symbol: symbol.to_string(),
+        side,
+        order_type: OrderType::Limit,
+        price: Some(price),
+        quantity: qty,
+        remaining: qty,
+        sequence_id: 0,
+        timestamp_us: 0,
+    };
+    state
+        .books
+        .lock()
+        .unwrap()
+        .entry(symbol.to_string())
+        .or_insert_with(|| OrderBook::new(symbol))
+        .add_limit_order(order);
+}
+
+/// Spawn the real server on an OS-chosen port, connect a real WS client to
+/// `path`, read the first message, and parse it as JSON.
+async fn connect_and_read(state: AppState, path: &str) -> Value {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app(state)).await.unwrap();
+    });
+
+    let url = format!("ws://{addr}{path}");
+    let (mut ws, _resp) = tokio_tungstenite::connect_async(url).await.unwrap();
+    let msg = ws.next().await.unwrap().unwrap();
+    serde_json::from_str(msg.to_text().unwrap()).unwrap()
+}
+
+/// Parse a `[price, qty]` JSON level into Decimals (rust_decimal serializes as strings).
+fn level(v: &Value) -> (Decimal, Decimal) {
+    let price = v[0].as_str().unwrap().parse().unwrap();
+    let qty = v[1].as_str().unwrap().parse().unwrap();
+    (price, qty)
+}
+
+#[tokio::test]
+async fn market_ws_streams_depth_snapshot() {
+    let state = AppState::new();
+    seed_resting_order(&state, "AAPL", Side::Bid, dec!(100), dec!(5));
+    seed_resting_order(&state, "AAPL", Side::Ask, dec!(101), dec!(3));
+
+    let snapshot = connect_and_read(state, "/ws/market/AAPL").await;
+
+    assert_eq!(snapshot["symbol"], "AAPL");
+
+    let bids = snapshot["bids"].as_array().unwrap();
+    assert_eq!(bids.len(), 1);
+    assert_eq!(level(&bids[0]), (dec!(100), dec!(5)));
+
+    let asks = snapshot["asks"].as_array().unwrap();
+    assert_eq!(asks.len(), 1);
+    assert_eq!(level(&asks[0]), (dec!(101), dec!(3)));
+}
+
+#[tokio::test]
+async fn market_ws_unknown_symbol_returns_empty_snapshot() {
+    let state = AppState::new();
+
+    let snapshot = connect_and_read(state, "/ws/market/MSFT").await;
+
+    assert_eq!(snapshot["symbol"], "MSFT");
+    assert!(snapshot["bids"].as_array().unwrap().is_empty());
+    assert!(snapshot["asks"].as_array().unwrap().is_empty());
 }

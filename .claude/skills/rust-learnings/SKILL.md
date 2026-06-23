@@ -31,6 +31,7 @@ Before answering a Rust question:
 | Confused why not just pass `T` directly | Passing `T` transfers ownership — caller loses it |
 | `let Reverse(price) = *key` inside `.map()` | Destructure directly in closure param: `|(Reverse(price), _)|` |
 | Why does `Reverse` appear everywhere, not just the field definition? | `Reverse<Price>` is a different type — every key interaction must use it |
+| `async`/future-returning call with no `.await` (esp. `let _ = future;`) — "compiles but does nothing" | Futures are lazy — `.await` it; don't `let _ =` away the `#[must_use]` warning |
 
 ---
 
@@ -259,6 +260,26 @@ let Reverse(price) = *key                 // destructure from iteration
 ```
 
 Why Rust works this way: `BTreeMap` has no comparator argument (unlike C++'s `std::map<K,V,Comparator>`). Idiomatic Rust solution is a newtype that implements `Ord` differently. Clean and zero-cost, but the type appears everywhere keys are used.
+
+---
+
+### Lazy futures — `.await` or nothing happens
+
+**Trigger:** an `async`/future-returning call with no `.await` — code compiles but the work never runs. Classic tell: `let _ = some_future;`, or `axum::serve(...)` sitting on its own line.
+
+Go/TS analogy: `go serve()` (Go) and a Promise-returning `serve()` (JS) both start running *eagerly*. Rust futures are **inert** — they do nothing until `.await`ed (or handed to an executor via `tokio::spawn`).
+
+```rust
+// before — compiles, but the server never serves (future created, then dropped)
+let _ = axum::serve(listener, app(state));
+
+// after — actually runs, and don't swallow the Result
+axum::serve(listener, app(state)).await.unwrap();
+```
+
+The trap: most future-returning fns are `#[must_use]`, so the compiler *would* warn "this future does nothing unless awaited" — but `let _ =` explicitly silences that warning. Reserve `let _ =` for values you genuinely want to discard (e.g. the result of a `send().await` you've already awaited), never for an un-awaited future.
+
+Rule: calling an `async fn` does zero work until `.await`. If "it compiles but nothing happens," look for a missing `.await`.
 
 ---
 

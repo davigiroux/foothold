@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use axum::{
     extract::{
         ws::{Message, WebSocket},
@@ -174,27 +176,35 @@ pub async fn market_ws(
 }
 
 async fn handle_market_socket(mut socket: WebSocket, state: AppState, symbol: String) {
+    let mut interval = tokio::time::interval(Duration::from_millis(500));
+
+    loop {
+        interval.tick().await;
+        let snapshot = build_snapshot(&state, &symbol);
+        let json = serde_json::to_string(&snapshot).unwrap();
+        if socket.send(Message::Text(json.into())).await.is_err() {
+            break;
+        }
+    }
+}
+
+fn build_snapshot(state: &AppState, symbol: &String) -> MarketDataSnapshot {
     let depth = {
         let books = state.books.lock().unwrap();
-        books.get(&symbol).map(|book| book.depth(10))
+        books.get(symbol).map(|book| book.depth(10))
     };
 
     let snapshot = match depth {
         Some(d) => MarketDataSnapshot {
-            symbol,
+            symbol: symbol.to_string(),
             bids: d.bids,
             asks: d.asks,
         },
         None => MarketDataSnapshot {
-            symbol,
+            symbol: symbol.to_string(),
             bids: vec![],
             asks: vec![],
         },
     };
-
-    let _ = socket
-        .send(Message::Text(
-            serde_json::to_string(&snapshot).unwrap().into(),
-        ))
-        .await;
+    snapshot
 }

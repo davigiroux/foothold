@@ -23,3 +23,5 @@ uuid = { workspace = true, features = ["serde"] }
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
 rust_decimal_macros = "1"
+tokio-tungstenite = "0.24"
+futures-util = "0.3"
