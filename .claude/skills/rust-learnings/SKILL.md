@@ -32,6 +32,8 @@ Before answering a Rust question:
 | `let Reverse(price) = *key` inside `.map()` | Destructure directly in closure param: `|(Reverse(price), _)|` |
 | Why does `Reverse` appear everywhere, not just the field definition? | `Reverse<Price>` is a different type — every key interaction must use it |
 | `async`/future-returning call with no `.await` (esp. `let _ = future;`) — "compiles but does nothing" | Futures are lazy — `.await` it; don't `let _ =` away the `#[must_use]` warning |
+| Need to fan out one event to many WS clients / consumers | `tokio::sync::broadcast` — every subscriber gets a clone |
+| Awaiting two+ async sources at once (new data **and** client-left) | `tokio::select!` — runs whichever is ready first, cancels the rest |
 
 ---
 
@@ -282,6 +284,67 @@ The trap: most future-returning fns are `#[must_use]`, so the compiler *would* w
 Rule: calling an `async fn` does zero work until `.await`. If "it compiles but nothing happens," look for a missing `.await`.
 
 ---
+
+### `tokio::sync::broadcast` — fan one event out to many
+
+**Trigger:** one producer, N consumers that each need *every* message (market-data fan-out, shutdown signals).
+
+Go analogy: there's no direct one — Go channels are single-consumer (each value goes to exactly one receiver). `broadcast` is closer to "every goroutine gets a copy of every send."
+
+```rust
+// state: keep the Sender; subscribers make their own Receivers
+let tx = broadcast::channel::<Snapshot>(256).0;   // (Sender, Receiver); .0 = keep Sender
+// producer (hot path) — Err only means "zero receivers", safe to ignore
+let _ = tx.send(snapshot);
+// consumer (per connection)
+let mut rx = tx.subscribe();   // only sees messages sent AFTER this call
+match rx.recv().await {
+    Ok(msg)            => { /* use it */ }
+    Err(Lagged(n))     => { /* fell >capacity behind; skipped to newest */ }
+    Err(Closed)        => { /* all senders dropped; stop */ }
+}
+```
+
+Key facts:
+- The payload must be `Clone` — each receiver gets its own copy.
+- `channel(N)` capacity = per-receiver ring buffer. A consumer that falls >N behind gets `Lagged(n)` and jumps to the newest — it never blocks the producer (unlike a bounded `mpsc`).
+- `subscribe()` only delivers messages sent *after* it's called. Subscribe before you trigger the event you want to observe, or you'll miss it.
+- `send` returns `Err` only when there are zero receivers — genuinely nothing to do, so `let _ =` is correct here (contrast the lazy-future trap: that Result is already resolved, not an un-awaited future).
+
+Rule: one-to-many, everyone-gets-everything → `broadcast`. One-to-one work queue → `mpsc`.
+
+---
+
+### `tokio::select!` — await several futures, first one wins
+
+**Trigger:** a loop that must react to more than one async source — e.g. "a new snapshot was published" *and* "the client disconnected." Awaiting them in sequence is wrong: `rx.recv().await` parks the task, so you'd never notice the disconnect until the next publish.
+
+Go analogy: this is Go's `select` over channels. JS analogy: `Promise.race` — but the losing futures are *dropped*, not left running.
+
+```rust
+loop {
+    tokio::select! {
+        msg = rx.recv()      => { /* new data path */ }
+        frame = socket.recv() => {        // returns Option<Result<Message,_>>
+            match frame {
+                None | Some(Ok(Message::Close(_))) => break,  // client gone
+                _ => {}                                       // ignore other inbound
+            }
+        }
+    }
+}
+```
+
+Each arm is `pattern = future => { body }`: `select!` polls all the futures, and whichever is `Ready` first binds to its pattern and runs its body; the rest are cancelled (dropped mid-flight).
+
+**The footgun — cancellation safety.** Because losers are dropped, a future that holds partial state when cancelled can *lose* that state. `broadcast::recv` is cancel-safe (an unconsumed message stays buffered for the next `recv`), which is the only reason the loop above is correct. Before putting a future in a `select!` arm, check it's cancel-safe — many aren't (e.g. a hand-rolled read that buffers partial data). The docs flag this per-method.
+
+Why you need it here: without `select!`, the only way you'd notice a client left is a failed `send` on the *next* publish — minutes later on a quiet symbol, with the task parked holding a receiver the whole time. `select!` lets one task watch both "is there new data?" and "is the client still here?" at once.
+
+Rule: one task, multiple async event sources → `select!`. Confirm every awaited future in an arm is cancellation-safe.
+
+---
+
 
 ## Adding new patterns
 
