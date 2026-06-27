@@ -20,7 +20,8 @@ A full centralized-exchange backend, from scratch, in Rust, deployed to AWS. No 
 | Sequencer — deterministic replay | ✅ |
 | Risk engine — fund/stock locking (in-memory; Redis later) | ✅ |
 | API gateway — REST (POST/DELETE /orders) | ✅ |
-| API gateway — WebSocket streams | 🔲 |
+| API gateway — WebSocket market data (broadcast fan-out, depth snapshots) | ✅ |
+| API gateway — WebSocket execution reports (fills → user) | 🔲 |
 | Message bus + DB workers → Postgres | 🔲 |
 | Market data service | 🔲 |
 | Docker + local docker-compose | 🔲 |
