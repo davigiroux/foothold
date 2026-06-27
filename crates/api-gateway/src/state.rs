@@ -7,7 +7,10 @@ use matching_engine::{OrderBook, Symbol};
 use risk_engine::RiskEngine;
 use rust_decimal::Decimal;
 use sequencer::Sequencer;
+use tokio::sync::broadcast;
 use uuid::Uuid;
+
+use crate::models::MarketDataSnapshot;
 
 /// Shared application state, cloned into every request handler.
 ///
@@ -22,6 +25,7 @@ pub struct AppState {
     pub sequencer: Arc<Mutex<Sequencer>>,
     pub books: Arc<Mutex<HashMap<Symbol, OrderBook>>>,
     pub registry: Arc<Mutex<HashMap<Uuid, OpenOrder>>>,
+    pub market_tx: broadcast::Sender<MarketDataSnapshot>,
 }
 
 pub struct OpenOrder {
@@ -39,6 +43,7 @@ impl AppState {
             sequencer: Arc::new(Mutex::new(Sequencer::new())),
             books: Arc::new(Mutex::new(HashMap::new())),
             registry: Arc::new(Mutex::new(HashMap::new())),
+            market_tx: tokio::sync::broadcast::channel(256).0,
         }
     }
 }

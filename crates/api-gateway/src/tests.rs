@@ -301,3 +301,39 @@ async fn market_ws_unknown_symbol_returns_empty_snapshot() {
     assert!(snapshot["bids"].as_array().unwrap().is_empty());
     assert!(snapshot["asks"].as_array().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn market_ws_pushes_snapshot_on_new_order() {
+    let state = AppState::new();
+    let user = Uuid::new_v4();
+    seed_wallet(&state, user, dec!(1000));
+
+    // Real server sharing `state`'s Arcs (incl. the broadcast Sender); keep
+    // `state` so we can drive an order through `call` and trigger a publish.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_state = state.clone();
+    tokio::spawn(async move {
+        axum::serve(listener, app(server_state)).await.unwrap();
+    });
+
+    let url = format!("ws://{addr}/ws/market/AAPL");
+    let (mut ws, _resp) = tokio_tungstenite::connect_async(url).await.unwrap();
+
+    // Initial frame (empty book). Reading it proves the socket has subscribed,
+    // so the publish below can't race ahead of the subscription.
+    let initial: Value =
+        serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+    assert!(initial["bids"].as_array().unwrap().is_empty());
+
+    // Placing a resting buy publishes a fresh snapshot on the channel.
+    let (status, _) = call(&state, post_order(limit_buy(user, "100", "5"))).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+
+    // Second frame is the push: it reflects the new bid.
+    let pushed: Value =
+        serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+    let bids = pushed["bids"].as_array().unwrap();
+    assert_eq!(bids.len(), 1);
+    assert_eq!(level(&bids[0]), (dec!(100), dec!(5)));
+}

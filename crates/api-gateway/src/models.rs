@@ -20,7 +20,7 @@ pub struct PlaceOrderResponse {
     pub order_id: Uuid,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Clone)]
 pub struct MarketDataSnapshot {
     pub symbol: String,
     pub bids: Vec<(Decimal, Decimal)>,

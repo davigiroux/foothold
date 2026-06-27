@@ -1,5 +1,3 @@
-use std::time::Duration;
-
 use axum::{
     extract::{
         ws::{Message, WebSocket},
@@ -11,6 +9,7 @@ use axum::{
 };
 use matching_engine::{Order, OrderBook};
 use risk_engine::RiskError;
+use tokio::sync::broadcast::error::RecvError::{Closed, Lagged};
 use uuid::Uuid;
 
 use crate::{models::MarketDataSnapshot, state::AppState};
@@ -115,6 +114,9 @@ pub async fn place_order(
         result.remaining.is_some()
     };
 
+    let snap = build_snapshot(&state, &req.symbol);
+    let _ = state.market_tx.send(snap);
+
     {
         if has_resting_order {
             let mut registry = state.registry.lock().unwrap();
@@ -164,6 +166,9 @@ pub async fn cancel_order(
         )?;
     }
 
+    let snap = build_snapshot(&state, &open.symbol);
+    let _ = state.market_tx.send(snap);
+
     Ok(StatusCode::OK)
 }
 
@@ -176,14 +181,37 @@ pub async fn market_ws(
 }
 
 async fn handle_market_socket(mut socket: WebSocket, state: AppState, symbol: String) {
-    let mut interval = tokio::time::interval(Duration::from_millis(500));
+    let mut rx = state.market_tx.subscribe();
+    let snap = build_snapshot(&state, &symbol);
+    let json = serde_json::to_string(&snap).unwrap();
+    if socket.send(Message::Text(json.into())).await.is_err() {
+        return;
+    }
 
     loop {
-        interval.tick().await;
-        let snapshot = build_snapshot(&state, &symbol);
-        let json = serde_json::to_string(&snapshot).unwrap();
-        if socket.send(Message::Text(json.into())).await.is_err() {
-            break;
+        tokio::select! {
+            recv_result = rx.recv() => {
+                match recv_result {
+                    Ok(snap) => {
+                        if snap.symbol == symbol {
+                            let json = serde_json::to_string(&snap).unwrap();
+                            if socket.send(Message::Text(json.into())).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                    Err(Lagged(_)) => continue,
+                    Err(Closed) => break,
+                }
+            }
+            client_msg = socket.recv() => {
+                // the client sent us something — most importantly, None or a Close = they left
+                match client_msg {
+                    None => break,
+                    Some(Ok(Message::Close(_))) => break,
+                    _ => continue
+                }
+            }
         }
     }
 }
