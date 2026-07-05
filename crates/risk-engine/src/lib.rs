@@ -193,6 +193,67 @@ impl RiskEngine {
             }
         }
     }
+
+    pub fn settle(
+        &mut self,
+        user_id: UserId,
+        symbol: &str,
+        side: Side,
+        lock_price: Decimal,  // price THIS user locked at (their own limit)
+        trade_price: Decimal, // maker's execution price — where cash actually moves
+        quantity: Decimal,    // filled qty for THIS fill (a partial fill settles its slice)
+    ) -> Result<(), RiskError> {
+        let wallet = self
+            .wallets
+            .get_mut(&user_id)
+            .ok_or(RiskError::UserNotFound)?;
+
+        match side {
+            Side::Sell => {
+                let position = wallet
+                    .positions
+                    .get_mut(symbol)
+                    .ok_or(RiskError::NoPosition {
+                        symbol: symbol.to_string(),
+                    })?;
+
+                if position.locked < quantity {
+                    return Err(RiskError::InsufficientStock {
+                        symbol: symbol.to_string(),
+                        needed: quantity,
+                        available: position.locked,
+                    });
+                }
+
+                position.locked -= quantity;
+                wallet.cash_available += trade_price * quantity;
+
+                Ok(())
+            }
+            Side::Buy => {
+                if wallet.cash_locked < lock_price * quantity {
+                    return Err(RiskError::InsufficientFunds {
+                        needed: lock_price * quantity,
+                        available: wallet.cash_locked,
+                    });
+                }
+
+                wallet.cash_locked -= lock_price * quantity;
+                wallet.cash_available += (lock_price - trade_price) * quantity;
+
+                wallet
+                    .positions
+                    .entry(symbol.to_string())
+                    .or_insert(Position {
+                        available: Decimal::ZERO,
+                        locked: Decimal::ZERO,
+                    })
+                    .available += quantity;
+
+                Ok(())
+            }
+        }
+    }
 }
 
 /// Passed to check_and_lock / release so the engine knows which side to act on.
