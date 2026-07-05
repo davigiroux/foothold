@@ -21,6 +21,8 @@ pub enum RiskError {
     },
     #[error("no position in {symbol}")]
     NoPosition { symbol: String },
+    #[error("open order not found for trade")]
+    OrderNotFound,
 }
 
 /// Per-symbol stock position split into free and locked quantities.

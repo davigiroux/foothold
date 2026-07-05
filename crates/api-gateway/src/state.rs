@@ -34,6 +34,7 @@ pub struct OpenOrder {
     pub side: risk_engine::Side,
     pub price: Decimal,
     pub quantity: Decimal,
+    pub remaining: Decimal,
 }
 
 impl AppState {

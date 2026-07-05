@@ -9,6 +9,7 @@ use axum::{
 };
 use matching_engine::{Order, OrderBook};
 use risk_engine::RiskError;
+use rust_decimal::Decimal;
 use tokio::sync::broadcast::error::RecvError::{Closed, Lagged};
 use uuid::Uuid;
 
@@ -97,7 +98,7 @@ pub async fn place_order(
         seq.sequence(order)
     };
 
-    let has_resting_order = {
+    let (trades, remaining) = {
         let mut books = state.books.lock().unwrap();
         let book = books
             .entry(sequenced.order.symbol.clone())
@@ -111,14 +112,52 @@ pub async fn place_order(
         // TODO(settlement): result.trades holds the fills. On a crossing/partial fill the
         // locked funds are neither released nor settled here - that is cold-path
         // (DB-worker) work in a later rung. Today only the resting remainder is tracked.
-        result.remaining.is_some()
+        (result.trades, result.remaining)
     };
+
+    {
+        let mut risk_engine = state.risk.lock().unwrap();
+        let mut registry = state.registry.lock().unwrap();
+
+        for trade in trades {
+            // Taker
+            risk_engine.settle(
+                req.user_id,
+                &req.symbol,
+                side,
+                price,
+                trade.price,
+                trade.quantity,
+            )?;
+
+            // Maker
+            let should_remove = {
+                let maker = registry
+                    .get_mut(&trade.maker_order_id)
+                    .expect("maker registered");
+                risk_engine.settle(
+                    maker.user_id,
+                    &req.symbol,
+                    maker.side,
+                    maker.price,
+                    trade.price,
+                    trade.quantity,
+                )?;
+                maker.remaining -= trade.quantity;
+                maker.remaining <= Decimal::ZERO
+            };
+
+            if should_remove {
+                registry.remove(&trade.maker_order_id);
+            }
+        }
+    }
 
     let snap = build_snapshot(&state, &req.symbol);
     let _ = state.market_tx.send(snap);
 
     {
-        if has_resting_order {
+        if remaining.is_some() {
             let mut registry = state.registry.lock().unwrap();
             registry.insert(
                 order_id,
@@ -128,6 +167,7 @@ pub async fn place_order(
                     side,
                     price,
                     quantity: req.quantity,
+                    remaining: remaining.unwrap().remaining,
                 },
             );
         }
