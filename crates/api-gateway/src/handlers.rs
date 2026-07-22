@@ -109,9 +109,9 @@ pub async fn place_order(
             matching_engine::OrderType::Market => book.add_market_order(sequenced.order),
         };
 
-        // TODO(settlement): result.trades holds the fills. On a crossing/partial fill the
-        // locked funds are neither released nor settled here - that is cold-path
-        // (DB-worker) work in a later rung. Today only the resting remainder is tracked.
+        // Settle the fills inline on the hot path (below, once the books lock drops).
+        // In a later rung this money movement moves to a cold-path DB-worker consuming
+        // the trade stream; for now it runs synchronously here.
         (result.trades, result.remaining)
     };
 
