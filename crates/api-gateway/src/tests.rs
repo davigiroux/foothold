@@ -165,6 +165,69 @@ async fn crossing_orders_match_and_clear_book() {
     );
 }
 
+#[tokio::test]
+async fn crossing_settles_both_wallets_and_removes_maker() {
+    let state = AppState::new();
+    let seller = Uuid::new_v4();
+    let buyer = Uuid::new_v4();
+    seed_wallet(&state, seller, dec!(0));
+    seed_position(&state, seller, "AAPL", dec!(10));
+    seed_wallet(&state, buyer, dec!(2000));
+
+    // resting sell @ 100, then a fully-crossing buy @ 100
+    let (_, sell_body) = call(&state, post_order(limit_sell(seller, "100", "10"))).await;
+    let sell_id = Uuid::parse_str(sell_body["order_id"].as_str().unwrap()).unwrap();
+    call(&state, post_order(limit_buy(buyer, "100", "10"))).await;
+
+    let risk = state.risk.lock().unwrap();
+
+    // Seller: stock left the wallet, earned trade_price * qty = 1000.
+    let s = risk.wallet(seller).unwrap();
+    assert_eq!(s.cash_available, dec!(1000));
+    assert_eq!(s.cash_locked, dec!(0));
+    let s_pos = s.positions.get("AAPL").unwrap();
+    assert_eq!(s_pos.available, dec!(0));
+    assert_eq!(s_pos.locked, dec!(0));
+
+    // Buyer: paid 1000, no price improvement, received 10 shares.
+    let b = risk.wallet(buyer).unwrap();
+    assert_eq!(b.cash_available, dec!(1000));
+    assert_eq!(b.cash_locked, dec!(0));
+    assert_eq!(b.positions.get("AAPL").unwrap().available, dec!(10));
+
+    // Maker fully filled -> gone from the registry (no double-release on a later cancel).
+    assert!(
+        !state.registry.lock().unwrap().contains_key(&sell_id),
+        "fully-filled maker should be removed from the registry"
+    );
+}
+
+#[tokio::test]
+async fn crossing_with_price_improvement_refunds_buyer() {
+    let state = AppState::new();
+    let seller = Uuid::new_v4();
+    let buyer = Uuid::new_v4();
+    seed_wallet(&state, seller, dec!(0));
+    seed_position(&state, seller, "AAPL", dec!(10));
+    seed_wallet(&state, buyer, dec!(1100)); // bids high; locks 110 * 10
+
+    // resting sell @ 100, then a buy willing to pay 110 -> trades at the maker's 100
+    call(&state, post_order(limit_sell(seller, "100", "10"))).await;
+    call(&state, post_order(limit_buy(buyer, "110", "10"))).await;
+
+    let risk = state.risk.lock().unwrap();
+
+    // Seller earns the trade price (100), never the buyer's 110.
+    let s = risk.wallet(seller).unwrap();
+    assert_eq!(s.cash_available, dec!(1000));
+
+    // Buyer locked 1100, spent 1000, refunded the 100 improvement to available.
+    let b = risk.wallet(buyer).unwrap();
+    assert_eq!(b.cash_available, dec!(100));
+    assert_eq!(b.cash_locked, dec!(0));
+    assert_eq!(b.positions.get("AAPL").unwrap().available, dec!(10));
+}
+
 // --- cancel_order ---
 
 #[tokio::test]
