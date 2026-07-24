@@ -104,7 +104,12 @@ fn bearer_token(parts: &Parts) -> Option<String> {
         .map(str::to_string)
 }
 
+/// Query-param tokens are accepted ONLY on WebSocket routes — REST clients
+/// can set headers, and tokens in URLs leak into logs and browser history.
 fn query_token(parts: &Parts) -> Option<String> {
+    if !parts.uri.path().starts_with("/ws/") {
+        return None;
+    }
     parts
         .uri
         .query()?
