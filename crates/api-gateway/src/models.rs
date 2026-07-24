@@ -2,11 +2,24 @@ use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+/// Request body for POST /auth/token. Dev-only: no password because there
+/// is no user store yet — a real login lands with the Postgres rung.
+#[derive(Debug, Deserialize)]
+pub struct TokenRequest {
+    pub user_id: Uuid,
+}
+
+/// Response body for POST /auth/token.
+#[derive(Debug, Serialize)]
+pub struct TokenResponse {
+    pub token: String,
+}
+
 /// Request body for POST /orders.
 /// `price` is optional — absent for market orders.
+/// No user_id: the caller's identity comes from the JWT, never the body.
 #[derive(Debug, Deserialize)]
 pub struct PlaceOrderRequest {
-    pub user_id: Uuid,
     pub symbol: String,
     pub side: String,
     pub order_type: String,

@@ -13,11 +13,20 @@ use rust_decimal::Decimal;
 use tokio::sync::broadcast::error::RecvError::{Closed, Lagged};
 use uuid::Uuid;
 
+use crate::auth::{self, AuthUser};
 use crate::{models::MarketDataSnapshot, state::AppState};
 use crate::{
-    models::{PlaceOrderRequest, PlaceOrderResponse},
+    models::{PlaceOrderRequest, PlaceOrderResponse, TokenRequest, TokenResponse},
     state::OpenOrder,
 };
+
+/// POST /auth/token — exchange a user_id for a signed JWT.
+/// Dev-only: no credential check until a user store exists (Postgres rung).
+pub async fn issue_token(Json(req): Json<TokenRequest>) -> Json<TokenResponse> {
+    Json(TokenResponse {
+        token: auth::issue_token(req.user_id),
+    })
+}
 
 pub enum AppError {
     BadRequest(String),
@@ -51,6 +60,7 @@ impl From<RiskError> for AppError {
 /// Return type `(StatusCode, Json<...>)` becomes the HTTP response.
 pub async fn place_order(
     State(state): State<AppState>,
+    AuthUser(user_id): AuthUser,
     Json(req): Json<PlaceOrderRequest>,
 ) -> Result<(StatusCode, Json<PlaceOrderResponse>), AppError> {
     let (book_side, side) = match req.side.as_str() {
@@ -77,7 +87,7 @@ pub async fn place_order(
 
     {
         let mut risk = state.risk.lock().unwrap();
-        risk.check_and_lock(req.user_id, &req.symbol, side, price, req.quantity)?;
+        risk.check_and_lock(user_id, &req.symbol, side, price, req.quantity)?;
     }
 
     let order = Order {
@@ -122,7 +132,7 @@ pub async fn place_order(
         for trade in trades {
             // Taker
             risk_engine.settle(
-                req.user_id,
+                user_id,
                 &req.symbol,
                 side,
                 price,
@@ -162,7 +172,7 @@ pub async fn place_order(
             registry.insert(
                 order_id,
                 OpenOrder {
-                    user_id: req.user_id,
+                    user_id,
                     symbol: req.symbol,
                     side,
                     price,
@@ -181,11 +191,17 @@ pub async fn place_order(
 /// `Path(id)` extracts the `:id` path segment and parses it as a Uuid.
 pub async fn cancel_order(
     State(state): State<AppState>,
+    AuthUser(user_id): AuthUser,
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, AppError> {
     let open = {
         let mut registry = state.registry.lock().unwrap();
-        registry.remove(&id).ok_or(AppError::NotFound)?
+        // Ownership check before removal; a foreign order answers 404 (not
+        // 403) so callers can't probe which order ids exist.
+        match registry.get(&id) {
+            Some(open) if open.user_id == user_id => registry.remove(&id).unwrap(),
+            _ => return Err(AppError::NotFound),
+        }
     };
 
     {

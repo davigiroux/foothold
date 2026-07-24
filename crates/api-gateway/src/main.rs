@@ -3,6 +3,7 @@
 // REST:      POST /orders  (202 Accepted), DELETE /orders/:id
 // WebSocket: execution reports + market data (later rung)
 
+mod auth;
 mod handlers;
 mod models;
 mod state;
@@ -29,6 +30,7 @@ async fn main() {
 /// Assembles the route table. Split out from main so it can be reused in tests.
 fn app(state: AppState) -> Router {
     Router::new()
+        .route("/auth/token", post(handlers::issue_token))
         .route("/orders", post(handlers::place_order))
         .route("/orders/:id", delete(handlers::cancel_order))
         .route("/ws/market/:symbol", get(handlers::market_ws))

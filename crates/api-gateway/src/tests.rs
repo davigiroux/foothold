@@ -17,6 +17,7 @@ use tower::ServiceExt; // brings `.oneshot()` onto the Router
 use uuid::Uuid;
 
 use crate::app;
+use crate::auth;
 use crate::state::AppState;
 
 use futures_util::StreamExt; // brings `.next()` onto the ws stream
@@ -37,19 +38,22 @@ fn seed_position(state: &AppState, user_id: Uuid, symbol: &str, qty: Decimal) {
         .unwrap();
 }
 
-fn post_order(body: Value) -> Request<Body> {
+/// POST /orders authenticated as `user` (a real token, minted like a client would).
+fn post_order(user: Uuid, body: Value) -> Request<Body> {
     Request::builder()
         .method("POST")
         .uri("/orders")
         .header("content-type", "application/json")
+        .header("authorization", format!("Bearer {}", auth::issue_token(user)))
         .body(Body::from(serde_json::to_vec(&body).unwrap()))
         .unwrap()
 }
 
-fn delete_order(id: Uuid) -> Request<Body> {
+fn delete_order(user: Uuid, id: Uuid) -> Request<Body> {
     Request::builder()
         .method("DELETE")
         .uri(format!("/orders/{id}"))
+        .header("authorization", format!("Bearer {}", auth::issue_token(user)))
         .body(Body::empty())
         .unwrap()
 }
@@ -63,9 +67,8 @@ async fn call(state: &AppState, req: Request<Body>) -> (StatusCode, Value) {
     (status, json)
 }
 
-fn limit_buy(user_id: Uuid, price: &str, qty: &str) -> Value {
+fn limit_buy(price: &str, qty: &str) -> Value {
     json!({
-        "user_id": user_id,
         "symbol": "AAPL",
         "side": "buy",
         "order_type": "limit",
@@ -74,9 +77,8 @@ fn limit_buy(user_id: Uuid, price: &str, qty: &str) -> Value {
     })
 }
 
-fn limit_sell(user_id: Uuid, price: &str, qty: &str) -> Value {
+fn limit_sell(price: &str, qty: &str) -> Value {
     json!({
-        "user_id": user_id,
         "symbol": "AAPL",
         "side": "sell",
         "order_type": "limit",
@@ -93,7 +95,7 @@ async fn place_buy_with_funds_returns_202_and_order_id() {
     let user = Uuid::new_v4();
     seed_wallet(&state, user, dec!(1000));
 
-    let (status, body) = call(&state, post_order(limit_buy(user, "100", "5"))).await;
+    let (status, body) = call(&state, post_order(user, limit_buy("100", "5"))).await;
 
     assert_eq!(status, StatusCode::ACCEPTED);
     assert!(
@@ -108,7 +110,7 @@ async fn place_buy_insufficient_funds_returns_400() {
     let user = Uuid::new_v4();
     seed_wallet(&state, user, dec!(100)); // needs 500
 
-    let (status, _) = call(&state, post_order(limit_buy(user, "100", "5"))).await;
+    let (status, _) = call(&state, post_order(user, limit_buy("100", "5"))).await;
 
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
@@ -120,10 +122,10 @@ async fn place_invalid_side_returns_422() {
     seed_wallet(&state, user, dec!(1000));
 
     let bad = json!({
-        "user_id": user, "symbol": "AAPL", "side": "sideways",
+        "symbol": "AAPL", "side": "sideways",
         "order_type": "limit", "price": "100", "quantity": "5",
     });
-    let (status, _) = call(&state, post_order(bad)).await;
+    let (status, _) = call(&state, post_order(user, bad)).await;
 
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 }
@@ -134,7 +136,7 @@ async fn place_buy_locks_funds() {
     let user = Uuid::new_v4();
     seed_wallet(&state, user, dec!(1000));
 
-    call(&state, post_order(limit_buy(user, "100", "5"))).await; // locks 500
+    call(&state, post_order(user, limit_buy("100", "5"))).await; // locks 500
 
     let risk = state.risk.lock().unwrap();
     let wallet = risk.wallet(user).unwrap();
@@ -152,8 +154,8 @@ async fn crossing_orders_match_and_clear_book() {
     seed_wallet(&state, buyer, dec!(2000));
 
     // resting sell, then a fully-crossing buy
-    call(&state, post_order(limit_sell(seller, "100", "10"))).await;
-    call(&state, post_order(limit_buy(buyer, "100", "10"))).await;
+    call(&state, post_order(seller, limit_sell("100", "10"))).await;
+    call(&state, post_order(buyer, limit_buy("100", "10"))).await;
 
     let books = state.books.lock().unwrap();
     let book = books.get("AAPL").expect("book should exist after trading");
@@ -175,9 +177,9 @@ async fn crossing_settles_both_wallets_and_removes_maker() {
     seed_wallet(&state, buyer, dec!(2000));
 
     // resting sell @ 100, then a fully-crossing buy @ 100
-    let (_, sell_body) = call(&state, post_order(limit_sell(seller, "100", "10"))).await;
+    let (_, sell_body) = call(&state, post_order(seller, limit_sell("100", "10"))).await;
     let sell_id = Uuid::parse_str(sell_body["order_id"].as_str().unwrap()).unwrap();
-    call(&state, post_order(limit_buy(buyer, "100", "10"))).await;
+    call(&state, post_order(buyer, limit_buy("100", "10"))).await;
 
     let risk = state.risk.lock().unwrap();
 
@@ -212,8 +214,8 @@ async fn crossing_with_price_improvement_refunds_buyer() {
     seed_wallet(&state, buyer, dec!(1100)); // bids high; locks 110 * 10
 
     // resting sell @ 100, then a buy willing to pay 110 -> trades at the maker's 100
-    call(&state, post_order(limit_sell(seller, "100", "10"))).await;
-    call(&state, post_order(limit_buy(buyer, "110", "10"))).await;
+    call(&state, post_order(seller, limit_sell("100", "10"))).await;
+    call(&state, post_order(buyer, limit_buy("110", "10"))).await;
 
     let risk = state.risk.lock().unwrap();
 
@@ -237,10 +239,10 @@ async fn cancel_resting_order_returns_200() {
     seed_wallet(&state, user, dec!(1000));
 
     // non-crossing buy (empty book) -> rests
-    let (_, body) = call(&state, post_order(limit_buy(user, "50", "5"))).await;
+    let (_, body) = call(&state, post_order(user, limit_buy("50", "5"))).await;
     let id = Uuid::parse_str(body["order_id"].as_str().unwrap()).unwrap();
 
-    let (status, _) = call(&state, delete_order(id)).await;
+    let (status, _) = call(&state, delete_order(user, id)).await;
     assert_eq!(status, StatusCode::OK);
 }
 
@@ -250,10 +252,10 @@ async fn cancel_releases_locked_funds() {
     let user = Uuid::new_v4();
     seed_wallet(&state, user, dec!(1000));
 
-    let (_, body) = call(&state, post_order(limit_buy(user, "50", "5"))).await; // locks 250
+    let (_, body) = call(&state, post_order(user, limit_buy("50", "5"))).await; // locks 250
     let id = Uuid::parse_str(body["order_id"].as_str().unwrap()).unwrap();
 
-    call(&state, delete_order(id)).await;
+    call(&state, delete_order(user, id)).await;
 
     let risk = state.risk.lock().unwrap();
     let wallet = risk.wallet(user).unwrap();
@@ -264,8 +266,94 @@ async fn cancel_releases_locked_funds() {
 #[tokio::test]
 async fn cancel_unknown_order_returns_404() {
     let state = AppState::new();
-    let (status, _) = call(&state, delete_order(Uuid::new_v4())).await;
+    let (status, _) = call(&state, delete_order(Uuid::new_v4(), Uuid::new_v4())).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+// --- auth ---
+
+#[tokio::test]
+async fn place_order_without_token_returns_401() {
+    let state = AppState::new();
+
+    let req = Request::builder()
+        .method("POST")
+        .uri("/orders")
+        .header("content-type", "application/json")
+        .body(Body::from(serde_json::to_vec(&limit_buy("100", "5")).unwrap()))
+        .unwrap();
+    let (status, _) = call(&state, req).await;
+
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn place_order_with_garbage_token_returns_401() {
+    let state = AppState::new();
+
+    let req = Request::builder()
+        .method("POST")
+        .uri("/orders")
+        .header("content-type", "application/json")
+        .header("authorization", "Bearer not.a.jwt")
+        .body(Body::from(serde_json::to_vec(&limit_buy("100", "5")).unwrap()))
+        .unwrap();
+    let (status, _) = call(&state, req).await;
+
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn token_endpoint_issues_usable_token() {
+    let state = AppState::new();
+    let user = Uuid::new_v4();
+    seed_wallet(&state, user, dec!(1000));
+
+    // Get a token over HTTP like a real client would...
+    let req = Request::builder()
+        .method("POST")
+        .uri("/auth/token")
+        .header("content-type", "application/json")
+        .body(Body::from(
+            serde_json::to_vec(&json!({ "user_id": user })).unwrap(),
+        ))
+        .unwrap();
+    let (status, body) = call(&state, req).await;
+    assert_eq!(status, StatusCode::OK);
+    let token = body["token"].as_str().unwrap().to_string();
+
+    // ...and place an order with it. The order must act on THIS user's wallet.
+    let req = Request::builder()
+        .method("POST")
+        .uri("/orders")
+        .header("content-type", "application/json")
+        .header("authorization", format!("Bearer {token}"))
+        .body(Body::from(serde_json::to_vec(&limit_buy("100", "5")).unwrap()))
+        .unwrap();
+    let (status, _) = call(&state, req).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+
+    let risk = state.risk.lock().unwrap();
+    assert_eq!(risk.wallet(user).unwrap().cash_locked, dec!(500));
+}
+
+#[tokio::test]
+async fn cancel_of_another_users_order_returns_404_and_releases_nothing() {
+    let state = AppState::new();
+    let owner = Uuid::new_v4();
+    let intruder = Uuid::new_v4();
+    seed_wallet(&state, owner, dec!(1000));
+
+    let (_, body) = call(&state, post_order(owner, limit_buy("50", "5"))).await; // locks 250
+    let id = Uuid::parse_str(body["order_id"].as_str().unwrap()).unwrap();
+
+    let (status, _) = call(&state, delete_order(intruder, id)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "foreign order must look nonexistent");
+
+    // Order still resting, funds still locked, registry entry intact.
+    let risk = state.risk.lock().unwrap();
+    assert_eq!(risk.wallet(owner).unwrap().cash_locked, dec!(250));
+    assert!(state.registry.lock().unwrap().contains_key(&id));
 }
 
 #[tokio::test]
@@ -274,7 +362,7 @@ async fn cancel_removes_order_from_book() {
     let user = Uuid::new_v4();
     seed_wallet(&state, user, dec!(1000));
 
-    let (_, body) = call(&state, post_order(limit_buy(user, "50", "5"))).await;
+    let (_, body) = call(&state, post_order(user, limit_buy("50", "5"))).await;
     let id = Uuid::parse_str(body["order_id"].as_str().unwrap()).unwrap();
 
     {
@@ -282,7 +370,7 @@ async fn cancel_removes_order_from_book() {
         assert_eq!(books.get("AAPL").unwrap().best_bid(), Some(dec!(50)));
     }
 
-    call(&state, delete_order(id)).await;
+    call(&state, delete_order(user, id)).await;
 
     let books = state.books.lock().unwrap();
     assert_eq!(books.get("AAPL").unwrap().best_bid(), None);
@@ -390,7 +478,7 @@ async fn market_ws_pushes_snapshot_on_new_order() {
     assert!(initial["bids"].as_array().unwrap().is_empty());
 
     // Placing a resting buy publishes a fresh snapshot on the channel.
-    let (status, _) = call(&state, post_order(limit_buy(user, "100", "5"))).await;
+    let (status, _) = call(&state, post_order(user, limit_buy("100", "5"))).await;
     assert_eq!(status, StatusCode::ACCEPTED);
 
     // Second frame is the push: it reflects the new bid.
