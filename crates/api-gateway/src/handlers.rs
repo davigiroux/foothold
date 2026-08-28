@@ -14,7 +14,10 @@ use tokio::sync::broadcast::error::RecvError::{Closed, Lagged};
 use uuid::Uuid;
 
 use crate::auth::{self, AuthUser};
-use crate::{models::MarketDataSnapshot, state::AppState};
+use crate::{
+    models::{ExecutionReport, MarketDataSnapshot},
+    state::AppState,
+};
 use crate::{
     models::{PlaceOrderRequest, PlaceOrderResponse, TokenRequest, TokenResponse},
     state::OpenOrder,
@@ -154,8 +157,14 @@ pub async fn place_order(
                     trade.quantity,
                 )?;
                 maker.remaining -= trade.quantity;
+                let _ = state.exec_tx.send(ExecutionReport {
+                    user_id: maker.user_id,
+                });
+
                 maker.remaining <= Decimal::ZERO
             };
+
+            let _ = state.exec_tx.send(ExecutionReport { user_id });
 
             if should_remove {
                 registry.remove(&trade.maker_order_id);

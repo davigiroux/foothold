@@ -10,7 +10,7 @@ use sequencer::Sequencer;
 use tokio::sync::broadcast;
 use uuid::Uuid;
 
-use crate::models::MarketDataSnapshot;
+use crate::models::{ExecutionReport, MarketDataSnapshot};
 
 /// Shared application state, cloned into every request handler.
 ///
@@ -26,6 +26,7 @@ pub struct AppState {
     pub books: Arc<Mutex<HashMap<Symbol, OrderBook>>>,
     pub registry: Arc<Mutex<HashMap<Uuid, OpenOrder>>>,
     pub market_tx: broadcast::Sender<MarketDataSnapshot>,
+    pub exec_tx: broadcast::Sender<ExecutionReport>,
 }
 
 pub struct OpenOrder {
@@ -45,6 +46,7 @@ impl AppState {
             books: Arc::new(Mutex::new(HashMap::new())),
             registry: Arc::new(Mutex::new(HashMap::new())),
             market_tx: tokio::sync::broadcast::channel(256).0,
+            exec_tx: tokio::sync::broadcast::channel(256).0,
         }
     }
 }

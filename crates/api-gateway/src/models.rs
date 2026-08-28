@@ -39,3 +39,13 @@ pub struct MarketDataSnapshot {
     pub bids: Vec<(Decimal, Decimal)>,
     pub asks: Vec<(Decimal, Decimal)>,
 }
+
+#[derive(Debug, Serialize, Clone)]
+pub struct ExecutionReport {
+    pub user_id: Uuid,
+    pub order_id: Uuid,
+    pub price: Decimal,
+    pub quantity: Decimal,
+    pub side: ,
+    pub fill_status: 
+}
